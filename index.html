@@ -262,6 +262,11 @@ const hist=[];
 const au=new Audio();au.preload='auto';au.loop=true;
 let listPlay=null;
 
+const DG={req:0,ok:0,via:'',err:'',res:0,prev:0,pass:0,gn:{}};let spare=[];
+async function getJSON(url){DG.req++;
+  try{const r=await fetch(url);if(!r.ok)throw new Error('HTTP '+r.status);const d=await r.json();DG.ok++;DG.via='fetch';return d}
+  catch(e){DG.err='fetch:'+(e.message||e);
+    try{const d=await jsonp(url);DG.ok++;DG.via='jsonp';return d}catch(e2){DG.err+=' / jsonp:'+(e2.message||e2);throw e2}}}
 async function fetchBatch(){
   const gs=S.genres.length?S.genres:GENRES.map(g=>g.id);
   const liked=Object.entries(S.A).filter(([k,v])=>v>0&&!S.blocked[k]);
@@ -274,12 +279,16 @@ async function fetchBatch(){
     if(Math.random()<.35)url=`${API}/search?term=${encodeURIComponent(g.x)}&attribute=genreIndex&media=music&entity=song&country=JP&limit=50&offset=${Math.floor(Math.random()*4)*50}`;
     else{const pool=g.l==='ja'?JA:g.l==='en'?EN:(Math.random()<.5?JA:EN);url=`${API}/search?term=${encodeURIComponent(rnd(pool))}&media=music&entity=song&country=JP&limit=50`}
   }
-  const d=await jsonp(url);let n=0;
+  const d=await getJSON(url);let n=0;
   const cnt={};queue.forEach(q=>cnt[q.aid]=(cnt[q.aid]||0)+1);
   for(const r of (d&&d.results)||[]){
+    DG.res++;
     if(r.wrapperType!=='track'||r.kind!=='song'||!r.previewUrl)continue;
-    const t=mk(r);
-    if(S.seen[t.id]||S.blocked[t.aid]||!gs.includes(t.g))continue;
+    DG.prev++;
+    const t=mk(r);DG.gn[r.primaryGenreName]=(DG.gn[r.primaryGenreName]||0)+1;
+    if(S.seen[t.id]||S.blocked[t.aid])continue;
+    if(!gs.includes(t.g)){if(spare.length<40&&!spare.some(q=>q.id===t.id))spare.push(t);continue}
+    DG.pass++;
     if(queue.some(q=>q.id===t.id)||(cur&&cur.id===t.id)||(cnt[t.aid]||0)>=2)continue;
     cnt[t.aid]=(cnt[t.aid]||0)+1;queue.push(t);n++;
   }
@@ -291,6 +300,7 @@ function fill(){
     while(queue.length<12&&tries<6){tries++;
       try{const n=await fetchBatch();if(n)fails=0}catch(e){fails++}
       if(fails>=4)break;}
+    if(!queue.length&&spare.length){queue=spare.filter(t=>!S.seen[t.id]&&!S.blocked[t.aid]);spare=[]}
   })().finally(()=>{filling=null});
   return filling;
 }
@@ -309,7 +319,8 @@ async function next(){
   if(!t){
     showMsg('<div class="spin"></div><div>曲を探しています…</div>');
     await fill();t=choose();
-    if(!t){showMsg('<div>曲を読み込めませんでした。<br>電波を確認して、もう一度お試しください。</div><button class="pill" id="retry">もう一度</button>');
+    if(!t){const g=Object.entries(DG.gn).sort((a,b)=>b[1]-a[1]).slice(0,4).map(x=>x[0]+'×'+x[1]).join(', ');
+      showMsg('<div>曲を読み込めませんでした。<br>この画面のスクショを送ってください。</div><button class="pill" id="retry">もう一度</button><div style="font-size:12px;text-align:left;line-height:1.5;max-width:320px;-webkit-user-select:text;user-select:text">診断: 通信 '+DG.ok+'/'+DG.req+' 成功（'+esc(DG.via||'-')+'）<br>取得 '+DG.res+'件 / 試聴あり '+DG.prev+'件 / ジャンル一致 '+DG.pass+'件<br>ジャンル名: '+esc(g||'-')+'<br>エラー: '+esc(DG.err||'なし')+'</div>');
       $('#retry').onclick=()=>{fails=0;next()};return}
   }
   show(t);fill();
