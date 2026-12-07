@@ -1,5 +1,5 @@
 """iTunesの公開検索から曲リスト(songs.json)を作る。GitHub Actionsで毎日実行。"""
-import json, random, time, urllib.parse, urllib.request, datetime
+import json, random, re, time, urllib.parse, urllib.request, datetime
 
 API = "https://itunes.apple.com/search"
 JA = "恋 夜 空 君 花 夢 星 雨 風 海 夏 春 冬 光 涙 笑顔 青春 さよなら ありがとう 約束 未来 奇跡 魔法 永遠 明日 月 桜 手紙 世界 ヒーロー ラブソング メロディ ダンス 東京 銀河 虹 嘘 秘密 少年 少女 ドライブ ミッドナイト シンデレラ ロマンス ハート グッバイ ナイト ブルー タイム ライフ".split()
@@ -85,12 +85,12 @@ def main():
         if r["trackId"] in songs:
             songs[r["trackId"]]["r"] = max(songs[r["trackId"]]["r"], pop); return
         if per_g.get(g, 0) >= 450 or per_a.get(r["artistId"], 0) >= 6: return
-        art = r.get("artworkUrl100", "")
+        art = re.sub(r"^https://|/\d+x\d+bb\.(jpg|png)$", "", r.get("artworkUrl100", ""))
+        pv = r["previewUrl"].replace("https://audio-ssl.itunes.apple.com/itunes-assets/", "")
         songs[r["trackId"]] = {
             "id": r["trackId"], "t": r.get("trackName"), "a": r.get("artistName"), "aid": r["artistId"],
             "gn": r.get("primaryGenreName"), "g": g, "y": int((r.get("releaseDate") or "0")[:4] or 0),
-            "art": art.replace("100x100bb", "600x600bb"), "th": art.replace("100x100bb", "120x120bb"),
-            "p": r["previewUrl"], "u": (r.get("trackViewUrl") or "").replace("&uo=4", "").replace("?uo=4", ""),
+            "b": art, "p": pv,
             "r": round(pop, 3),
         }
         per_g[g] = per_g.get(g, 0) + 1

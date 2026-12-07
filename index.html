@@ -268,13 +268,14 @@ function score(t){const pw=Math.max(.3,1.8-S.stats.judged/20);return 1.2*sig(S.G
 
 let queue=[],cur=null,busy=false,filling=null,POOL=null,poolErr='';
 const hist=[];
-const au=new Audio();au.preload='auto';au.loop=true;
+const AU=[new Audio(),new Audio()];AU.forEach(a=>{a.preload='auto';a.loop=true});let au=AU[0],pre=null;
 let listPlay=null;
 
 async function loadPool(){
   if(POOL)return;
-  try{const r=await fetch('songs.json?v='+new Date().toDateString().replace(/ /g,''),{cache:'no-cache'});if(!r.ok)throw new Error('HTTP '+r.status);
-    const d=await r.json();POOL=d.songs||[];POOL.updated=d.updated}
+  try{const r=await fetch('songs.json?v='+new Date().toDateString().replace(/ /g,''));if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    POOL=(d.songs||[]).map(x=>x.b?{...x,art:'https://'+x.b+'/600x600bb.jpg',th:'https://'+x.b+'/120x120bb.jpg',p:x.p.startsWith('http')?x.p:'https://audio-ssl.itunes.apple.com/itunes-assets/'+x.p,u:'https://music.apple.com/jp/song/'+x.id}:x);POOL.updated=d.updated}
   catch(e){poolErr=String(e.message||e)}
 }
 function fill(){
@@ -305,15 +306,25 @@ function choose(){
 
 const card=$('#card'),msg=$('#msg');
 function showMsg(html){card.hidden=true;msg.innerHTML=html;msg.classList.add('on')}
+function prep(){
+  const ok=x=>x&&!S.seen[x.id]&&!S.blocked[x.aid]&&(!cur||x.id!==cur.id);
+  if(ok(pre))return;
+  if(pre)queue.unshift(pre);
+  pre=choose();if(!pre)return;
+  const o=AU[AU[0]===au?1:0];o.pause();o.loop=true;o.src=pre.p;o.load();
+  new Image().src=pre.art;
+}
 async function next(){
-  let t=choose();
+  let t=null;
+  if(pre&&!S.seen[pre.id]&&!S.blocked[pre.aid]&&S.genres.includes(pre.g)){t=pre;pre=null;au.pause();au=AU[AU[0]===au?1:0]}
+  else{if(pre)pre=null;t=choose()}
   if(!t){
     showMsg('<div class="spin"></div><div>曲を探しています…</div>');
     await fill();t=choose();
     if(!t){showMsg(POOL?'<div>選んだジャンルの曲を全部聴き終わりました。<br>設定でジャンルを増やすか、明日また来てください（曲リストは毎日更新されます）。</div><button class="pill" id="retry">もう一度</button>':'<div>曲リストを読み込めませんでした。<br>数分たってからもう一度お試しください。</div><button class="pill" id="retry">もう一度</button><div class="note">'+esc(poolErr)+'</div>');
       $('#retry').onclick=()=>{next()};return}
   }
-  show(t);fill();
+  show(t);fill().then(prep);
 }
 function show(t){
   cur=t;msg.classList.remove('on');card.hidden=false;
@@ -324,7 +335,7 @@ function show(t){
   if($('#v-disc').classList.contains('on'))play();
 }
 function play(){if(!cur)return;listPlay=null;au.loop=true;if(au.src!==cur.p)au.src=cur.p;au.play().then(()=>card.classList.remove('ispaused')).catch(()=>card.classList.add('ispaused'))}
-au.addEventListener('timeupdate',()=>{if(!listPlay&&au.duration)$('#cbar').style.width=(au.currentTime/au.duration*100)+'%'});
+AU.forEach(a=>a.addEventListener('timeupdate',e=>{if(e.target!==au)return;if(!listPlay&&au.duration)$('#cbar').style.width=(au.currentTime/au.duration*100)+'%'}));
 
 const W={super:3,like:1,nope:-1,hold:0,block:-1};
 function apply(t,k,s){
@@ -350,8 +361,8 @@ function act(k){
   card.classList.remove('hid');card.classList.add('reveal');
   $('#cq').textContent=t.gn+(t.y?'・'+t.y:'');$('#ct').textContent=t.t;$('#ca').textContent=t.a;
   card.style.transition='transform .25s ease';card.style.transform='';
-  setTimeout(()=>{const [x,y]=OUT[k];card.style.transition='transform .35s ease-in,opacity .35s';card.style.transform=`translate(${x*120}vw,${y*120}vh) rotate(${x*20}deg)`;card.style.opacity=0},1100);
-  setTimeout(()=>{busy=false;next()},1450);
+  setTimeout(()=>{const [x,y]=OUT[k];card.style.transition='transform .35s ease-in,opacity .35s';card.style.transform=`translate(${x*120}vw,${y*120}vh) rotate(${x*20}deg)`;card.style.opacity=0},850);
+  setTimeout(()=>{busy=false;next()},1150);
 }
 function undo(){
   if(busy)return;const h=hist.pop();
@@ -398,7 +409,7 @@ document.addEventListener('click',e=>{
   const j=e.target.closest('[data-j]');
   if(j){const t=S.hold.find(x=>x.id==j.dataset.id);if(!t)return;apply(t,'hold',-1);apply(t,j.dataset.j,1);save();badges();renderHold();toast(LBL[j.dataset.j][0]+'にしました')}
 });
-au.addEventListener('ended',()=>{if(listPlay){listPlay=null;renderLike();renderHold()}});
+AU.forEach(a=>a.addEventListener('ended',e=>{if(e.target===au&&listPlay){listPlay=null;renderLike();renderHold()}}));
 
 function bars(rows){return rows.map(r=>`<div class="hb"><div class="lb">${esc(r[0])}</div><div class="tr"><i style="width:${Math.max(2,r[1]*100).toFixed(0)}%"></i></div><div class="v">${esc(r[2])}</div></div>`).join('')}
 function renderStat(){const s=S.stats;
@@ -455,7 +466,7 @@ function seedArtists(){
 $('#arts').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const k=+b.dataset.a;pick.has(k)?pick.delete(k):pick.add(k);b.classList.toggle('on');
   $('#go').textContent=pick.size?`${pick.size}組選んで はじめる`:'はじめる'};
 function begin(){
-  au.src=silent();au.play().catch(()=>{});
+  const sl=silent();AU.forEach(a=>{a.src=sl;a.play().catch(()=>{})});
   for(const k of pick){S.A[k]=(S.A[k]||0)+3;const t=POOL.find(x=>x.aid===k);if(t){S.an[k]=t.a;S.G[t.g]=(S.G[t.g]||0)+1}}
   save();$('#start').classList.add('off');badges();tab('disc');next()}
 $('#go').onclick=async()=>{
