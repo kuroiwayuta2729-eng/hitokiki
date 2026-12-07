@@ -159,13 +159,21 @@ textarea{width:100%;min-height:90px;margin-top:8px;border-radius:12px;background
   <button class="btn" id="imp">貼り付けたデータを読み込む</button>
   <label class="btn" style="cursor:pointer">ファイルから読み込む<input type="file" id="impf" accept=".json,application/json" hidden></label>
   <h3>リセット</h3>
-  <button class="btn warn" id="reset">学習データをすべて消す</button>
+  <button class="btn warn" id="reset">最初からやり直す</button><p class="note">学習データと好き・保留リストが消え、ジャンル選びからやり直せます。</p>
   <p class="note" style="margin-top:18px">曲とプレビューはiTunesの公開検索から取得しています。</p>
 </section>
 
 <style>
-#start{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column;justify-content:center;padding:calc(env(safe-area-inset-top) + 24px) 22px calc(env(safe-area-inset-bottom) + 24px);overflow-y:auto}
+#start{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column;justify-content:flex-start;padding:calc(env(safe-area-inset-top) + 24px) 22px calc(env(safe-area-inset-bottom) + 24px);overflow-y:auto}
 #start.off{display:none}
+.stack3{margin-top:auto}
+#go{position:sticky;bottom:0;margin-bottom:auto;box-shadow:0 -14px 18px 4px var(--bg)}
+.ag{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px;margin-top:10px}
+.ac{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;line-height:1.3;text-align:center;position:relative}
+.ac img{width:100%;max-width:96px;aspect-ratio:1;border-radius:50%;object-fit:cover;background:var(--bg2);transition:transform .15s}
+.ac.on img{box-shadow:0 0 0 3px var(--like);transform:scale(.92)}
+.ac.on::after{content:"";position:absolute;top:2px;right:calc(50% - 46px);width:22px;height:22px;border-radius:50%;background:var(--like) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat}
+.chip.all{font-weight:700}
 .hero{font-size:40px;font-weight:900;line-height:1.05;margin:0 0 10px}
 .hero b{color:var(--like)}
 .lead{color:var(--mute);margin:0 0 22px}
@@ -196,6 +204,7 @@ nav .bd{font-size:10px;background:var(--like);color:#fff;border-radius:8px;paddi
   <h1 class="hero">ヒト<b>キキ</b></h1>
   <p class="lead" id="slead">一曲ずつ聴いて、スワイプで判定。<br>聴くほど、あなた好みの曲が流れてきます。</p>
   <div id="sgen"><h3 style="margin-top:0">聴きたいジャンルを選んでください（いくつでも）</h3><div class="chips" id="startg"></div><p class="note">あとから設定で変更できます。</p></div>
+  <div id="sart" hidden><h3 style="margin-top:0">好きなアーティストはいますか？</h3><p class="note" style="margin-top:-4px">選んだアーティストに近い曲から流します。いなければそのまま「はじめる」でOK。</p><div class="ag" id="arts"></div></div>
   <button class="btn main" id="go" style="margin-top:18px">はじめる</button>
 </div>
 <div id="toast"></div>
@@ -255,7 +264,7 @@ function jsonp(url){return new Promise((res,rej)=>{
 
 const sig=x=>(x||0)/(Math.abs(x||0)+3);
 const dec=y=>y?Math.floor(y/10)*10:0;
-function score(t){return 1.2*sig(S.G[t.g])+1.6*sig(S.A[t.aid])+0.6*sig(S.D[dec(t.y)])}
+function score(t){const pw=Math.max(.3,1.8-S.stats.judged/20);return 1.2*sig(S.G[t.g])+1.6*sig(S.A[t.aid])+0.6*sig(S.D[dec(t.y)])+pw*(t.r||0)}
 
 let queue=[],cur=null,busy=false,filling=null,POOL=null,poolErr='';
 const hist=[];
@@ -276,7 +285,12 @@ function fill(){
     const inQ=new Set(queue.map(q=>q.id));if(cur)inQ.add(cur.id);
     const c=POOL.filter(t=>gs.includes(t.g)&&!S.seen[t.id]&&!S.blocked[t.aid]&&!inQ.has(t.id));
     for(let i=c.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[c[i],c[j]]=[c[j],c[i]]}
-    queue=queue.concat(c.slice(0,Math.max(0,40-queue.length)));
+    const need=Math.max(0,40-queue.length),early=S.stats.judged<30;
+    const fav=c.filter(t=>(S.A[t.aid]||0)>0).slice(0,early?12:6);
+    const hot=c.filter(t=>(t.r||0)>=.5&&!fav.includes(t)).slice(0,early?18:8);
+    const add=[...fav,...hot];
+    for(const t of c){if(add.length>=need)break;if(!add.includes(t))add.push(t)}
+    queue=queue.concat(add.slice(0,need));
   })().finally(()=>{filling=null});
   return filling;
 }
@@ -284,7 +298,7 @@ let lastA=null;
 function choose(){
   if(!queue.length)return null;
   let i=-1;
-  if(Math.random()<.2)i=Math.floor(Math.random()*queue.length);
+  if(Math.random()<(S.stats.judged<20?.1:.2)){const h=S.stats.judged<20?queue.map((t,k)=>(t.r||0)>=.5?k:-1).filter(k=>k>=0):[];i=h.length?rnd(h):Math.floor(Math.random()*queue.length)}
   else{let b=-1e9;queue.forEach((t,k)=>{const s=score(t)+Math.random()*.8-(t.aid===lastA?2:0);if(s>b){b=s;i=k}})}
   const t=queue.splice(i,1)[0];lastA=t.aid;return t;
 }
@@ -366,7 +380,7 @@ $('#b-open').onclick=()=>{if(cur&&cur.u)window.open(cur.u,'_blank')};
 
 let tt;function toast(s){const e=$('#toast');e.textContent=s;e.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>e.classList.remove('on'),1600)}
 function badges(){for(const [id,n] of [['#nl',S.liked.length],['#nh',S.hold.length]]){const e=$(id);e.hidden=!n;e.textContent=n}
-  $('#gsum').textContent=S.genres.map(g=>GN[g]?.n).filter(Boolean).join('・')}
+  $('#gsum').textContent=GENRES.every(g=>S.genres.includes(g.id))?'すべてのジャンル':S.genres.map(g=>GN[g]?.n).filter(Boolean).join('・')}
 
 const PLAY='<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="#fff"/></svg>',PAUSE='<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="#fff"/></svg>';
 function row(t,extra){return `<div class="row" data-id="${t.id}"><img src="${esc(t.th)}" alt="" loading="lazy"><a class="tx" href="${esc(t.u)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none"><div class="tt">${t.s?'<span class="star">★ </span>':''}${esc(t.t)}</div><div class="ar">${esc(t.a)}</div></a><button class="ib${listPlay===t.id?' on':''}" data-p="${t.id}" aria-label="試聴">${listPlay===t.id?PAUSE:PLAY}</button>${extra||''}</div>`}
@@ -398,11 +412,14 @@ function renderStat(){const s=S.stats;
   h+='<h3>好きなアーティスト</h3>'+(A.length?bars(A.map(([k,v])=>[S.an[k]||'?',v/mx,'+'+(Math.round(v*10)/10)])):'<p class="note">まだいません。</p>');
   $('#stats').innerHTML=h}
 
-function chips(el){el.innerHTML=GENRES.map(g=>`<button class="chip${S.genres.includes(g.id)?' on':''}" data-g="${g.id}">${esc(g.n)}</button>`).join('');
-  el.onclick=e=>{const b=e.target.closest('[data-g]');if(!b)return;const id=b.dataset.g;
-    if(S.genres.includes(id)){if(el.id==='setg'&&S.genres.length===1){toast('1つ以上選んでください');return}S.genres=S.genres.filter(x=>x!==id)}else S.genres.push(id);
-    b.classList.toggle('on');save();badges();
-    if(el.id==='setg'){queue=queue.filter(q=>S.genres.includes(q.g))}}}
+function chips(el){
+  const all=GENRES.every(g=>S.genres.includes(g.id));
+  el.innerHTML=`<button class="chip all${all?' on':''}" data-g="all">すべてのジャンル</button>`+GENRES.map(g=>`<button class="chip${S.genres.includes(g.id)?' on':''}" data-g="${g.id}">${esc(g.n)}</button>`).join('');
+  el.onclick=e=>{const b=e.target.closest('[data-g]');if(!b)return;const id=b.dataset.g,inSet=el.id==='setg';
+    if(id==='all'){if(GENRES.every(g=>S.genres.includes(g.id))){if(inSet){toast('外したいジャンルを個別にタップしてください');return}S.genres=[]}else S.genres=GENRES.map(g=>g.id)}
+    else if(S.genres.includes(id)){if(inSet&&S.genres.length===1){toast('1つ以上選んでください');return}S.genres=S.genres.filter(x=>x!==id)}else S.genres.push(id);
+    save();badges();chips(el);
+    if(inSet){queue=queue.filter(q=>S.genres.includes(q.g))}}}
 function renderSet(){chips($('#setg'));
   document.querySelectorAll('#seg button').forEach(b=>b.classList.toggle('on',b.dataset.m===S.jacket));
   const B=Object.entries(S.blocked);
@@ -416,8 +433,8 @@ $('#copy').onclick=()=>{navigator.clipboard.writeText(dump()).then(()=>toast('�
 function load(txt){try{const o=JSON.parse(txt);if(!o||!Array.isArray(o.genres))throw 0;S=Object.assign(def(),o);save();badges();renderSet();queue=[];toast('読み込みました')}catch(e){toast('データの形式が正しくありません')}}
 $('#imp').onclick=()=>load($('#imptx').value);
 $('#impf').onchange=e=>{const f=e.target.files[0];if(f)f.text().then(load)};
-let rs=0;$('#reset').onclick=()=>{if(!rs){rs=1;$('#reset').textContent='本当に消しますか？もう一度押すと消えます';setTimeout(()=>{rs=0;$('#reset').textContent='学習データをすべて消す'},4000);return}
-  const g=S.genres,j=S.jacket;S=def();S.genres=g;S.jacket=j;save();badges();renderSet();queue=[];hist.length=0;rs=0;$('#reset').textContent='学習データをすべて消す';toast('消しました')};
+let rs=0;$('#reset').onclick=()=>{if(!rs){rs=1;$('#reset').textContent='本当に消しますか？もう一度押すと消えます';setTimeout(()=>{rs=0;$('#reset').textContent='最初からやり直す'},4000);return}
+  const j=S.jacket;S=def();S.jacket=j;save();location.reload()};
 
 function tab(v){document.querySelectorAll('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
@@ -428,12 +445,28 @@ $('#nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b)tab(b.dataset.v)
 function silent(){const n=800,b=new ArrayBuffer(44+n),v=new DataView(b);const w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
   w(0,'RIFF');v.setUint32(4,36+n,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);w(36,'data');v.setUint32(40,n,true);for(let i=0;i<n;i++)v.setUint8(44+i,128);
   return URL.createObjectURL(new Blob([b],{type:'audio/wav'}))}
-if(S.genres.length){$('#sgen').hidden=true;$('#go').textContent='タップしてスタート'}else chips($('#startg'));
-$('#go').onclick=()=>{
-  if(!S.genres.length){toast('ジャンルを1つ以上選んでください');return}
+let step=S.genres.length?2:0;const pick=new Set();
+if(step===2){$('#sgen').hidden=true;$('#go').textContent='タップしてスタート'}else{chips($('#startg'));$('#go').textContent='次へ'}
+loadPool();
+function seedArtists(){
+  const seen=new Set(),out=[];
+  for(const t of [...(POOL||[])].filter(t=>S.genres.includes(t.g)&&(t.r||0)>=.5).sort((a,b)=>b.r-a.r)){if(seen.has(t.aid))continue;seen.add(t.aid);out.push(t);if(out.length>=24)break}
+  return out}
+$('#arts').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const k=+b.dataset.a;pick.has(k)?pick.delete(k):pick.add(k);b.classList.toggle('on');
+  $('#go').textContent=pick.size?`${pick.size}組選んで はじめる`:'はじめる'};
+function begin(){
   au.src=silent();au.play().catch(()=>{});
-  $('#start').classList.add('off');badges();tab('disc');next();
-};
+  for(const k of pick){S.A[k]=(S.A[k]||0)+3;const t=POOL.find(x=>x.aid===k);if(t){S.an[k]=t.a;S.G[t.g]=(S.G[t.g]||0)+1}}
+  save();$('#start').classList.add('off');badges();tab('disc');next()}
+$('#go').onclick=async()=>{
+  if(step===2){begin();return}
+  if(!S.genres.length){toast('ジャンルを1つ以上選んでください');return}
+  if(step===0){
+    $('#go').textContent='読み込み中…';await loadPool();const A=seedArtists();
+    if(A.length<6){step=2;begin();return}
+    $('#arts').innerHTML=A.map(t=>`<button class="ac" data-a="${t.aid}"><img src="${esc(t.th)}" alt="" loading="lazy">${esc(t.a)}</button>`).join('');
+    $('#sgen').hidden=true;$('#slead').hidden=true;$('#sart').hidden=false;$('#go').textContent='はじめる';step=1;$('#start').scrollTop=0;return}
+  begin()};
 badges();
 }
 </script>

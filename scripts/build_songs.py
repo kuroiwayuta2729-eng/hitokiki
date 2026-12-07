@@ -42,8 +42,69 @@ def search(params):
             time.sleep(10 * (attempt + 1))
     return []
 
+CHART_GENRES = {"jpop": 27, "anime": 29, "rock": 21, "alt": 20, "hiphop": 18, "rnb": 15,
+                "dance": 17, "pop": 14, "kpop": 51, "jazz": 11, "ssw": 10}
+
+def get_json(url):
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 hitokiki"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except Exception as e:
+            print("retry", attempt, e, url)
+            time.sleep(10 * (attempt + 1))
+    return {}
+
+def chart_ids():
+    """ランキング上位の曲ID（順位つき）。人気の曲を最初に出すために使う。"""
+    ids = []
+    d = get_json("https://rss.applemarketingtools.com/api/v2/jp/music/most-played/100/songs.json")
+    ids.append([x["id"] for x in d.get("feed", {}).get("results", [])])
+    time.sleep(3.5)
+    for gid, num in CHART_GENRES.items():
+        d = get_json(f"https://itunes.apple.com/jp/rss/topsongs/limit=100/genre={num}/json")
+        ent = d.get("feed", {}).get("entry", [])
+        if isinstance(ent, dict): ent = [ent]
+        ids.append([e.get("id", {}).get("attributes", {}).get("im:id") for e in ent])
+        time.sleep(3.5)
+    rank = {}
+    for lst in ids:
+        lst = [i for i in lst if i]
+        for k, i in enumerate(lst):
+            rank[i] = max(rank.get(i, 0), 1 - 0.5 * k / max(1, len(lst)))
+    return rank
+
 def main():
     songs, per_g, per_a = {}, {}, {}
+
+    def add(r, pop):
+        if r.get("kind") != "song" or not r.get("previewUrl"): return
+        g = classify(r.get("primaryGenreName"))
+        if g == "other": return
+        if r["trackId"] in songs:
+            songs[r["trackId"]]["r"] = max(songs[r["trackId"]]["r"], pop); return
+        if per_g.get(g, 0) >= 450 or per_a.get(r["artistId"], 0) >= 6: return
+        art = r.get("artworkUrl100", "")
+        songs[r["trackId"]] = {
+            "id": r["trackId"], "t": r.get("trackName"), "a": r.get("artistName"), "aid": r["artistId"],
+            "gn": r.get("primaryGenreName"), "g": g, "y": int((r.get("releaseDate") or "0")[:4] or 0),
+            "art": art.replace("100x100bb", "600x600bb"), "th": art.replace("100x100bb", "120x120bb"),
+            "p": r["previewUrl"], "u": (r.get("trackViewUrl") or "").replace("&uo=4", "").replace("?uo=4", ""),
+            "r": round(pop, 3),
+        }
+        per_g[g] = per_g.get(g, 0) + 1
+        per_a[r["artistId"]] = per_a.get(r["artistId"], 0) + 1
+
+    rank = chart_ids()
+    print("chart ids", len(rank))
+    keys = list(rank)
+    for i in range(0, len(keys), 150):
+        d = get_json("https://itunes.apple.com/lookup?country=JP&id=" + ",".join(keys[i:i + 150]))
+        for r in d.get("results", []):
+            add(r, rank.get(str(r.get("trackId")), 0.5))
+        time.sleep(3.5)
+    print("after charts", len(songs))
     for gid, (gname, lang) in GENRES.items():
         terms = [("genre", gname)]
         pool = JA if lang == "ja" else EN if lang == "en" else JA + EN
@@ -51,20 +112,9 @@ def main():
         for kind, term in terms:
             params = {"term": term}
             if kind == "genre": params["attribute"] = "genreIndex"
-            for r in search(params):
-                if r.get("kind") != "song" or not r.get("previewUrl"): continue
-                g = classify(r.get("primaryGenreName"))
-                if g == "other" or r["trackId"] in songs: continue
-                if per_g.get(g, 0) >= 400 or per_a.get(r["artistId"], 0) >= 6: continue
-                art = r.get("artworkUrl100", "")
-                songs[r["trackId"]] = {
-                    "id": r["trackId"], "t": r.get("trackName"), "a": r.get("artistName"), "aid": r["artistId"],
-                    "gn": r.get("primaryGenreName"), "g": g, "y": int((r.get("releaseDate") or "0")[:4] or 0),
-                    "art": art.replace("100x100bb", "600x600bb"), "th": art.replace("100x100bb", "120x120bb"),
-                    "p": r["previewUrl"], "u": (r.get("trackViewUrl") or "").replace("&uo=4", "").replace("?uo=4", ""),
-                }
-                per_g[g] = per_g.get(g, 0) + 1
-                per_a[r["artistId"]] = per_a.get(r["artistId"], 0) + 1
+            res = search(params)
+            for k, r in enumerate(res):
+                add(r, 0.45 * (1 - k / max(1, len(res))))
             time.sleep(3.5)  # Appleの目安(1分20回程度)を守る
     out = {"updated": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).isoformat(timespec="minutes"),
            "songs": list(songs.values())}
