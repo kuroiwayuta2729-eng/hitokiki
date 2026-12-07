@@ -257,59 +257,36 @@ const sig=x=>(x||0)/(Math.abs(x||0)+3);
 const dec=y=>y?Math.floor(y/10)*10:0;
 function score(t){return 1.2*sig(S.G[t.g])+1.6*sig(S.A[t.aid])+0.6*sig(S.D[dec(t.y)])}
 
-let queue=[],cur=null,busy=false,filling=null,fails=0;
+let queue=[],cur=null,busy=false,filling=null,POOL=null,poolErr='';
 const hist=[];
 const au=new Audio();au.preload='auto';au.loop=true;
 let listPlay=null;
 
-const DG={req:0,ok:0,via:'',err:'',res:0,prev:0,pass:0,gn:{}};let spare=[];
-async function getJSON(url){DG.req++;
-  try{const r=await fetch(url);if(!r.ok)throw new Error('HTTP '+r.status);const d=await r.json();DG.ok++;DG.via='fetch';return d}
-  catch(e){DG.err='fetch:'+(e.message||e);
-    try{const d=await jsonp(url);DG.ok++;DG.via='jsonp';return d}catch(e2){DG.err+=' / jsonp:'+(e2.message||e2);throw e2}}}
-async function fetchBatch(){
-  const gs=S.genres.length?S.genres:GENRES.map(g=>g.id);
-  const liked=Object.entries(S.A).filter(([k,v])=>v>0&&!S.blocked[k]);
-  let url;
-  if(liked.length&&Math.random()<.25){url=`${API}/lookup?id=${rnd(liked)[0]}&entity=song&limit=50&country=JP`}
-  else{
-    const w=gs.map(id=>1+2*Math.max(0,sig(S.G[id])));let r=Math.random()*w.reduce((a,b)=>a+b,0),gid=gs[0];
-    for(let i=0;i<gs.length;i++){r-=w[i];if(r<=0){gid=gs[i];break}}
-    const g=GN[gid];
-    if(Math.random()<.35)url=`${API}/search?term=${encodeURIComponent(g.x)}&attribute=genreIndex&media=music&entity=song&country=JP&limit=50&offset=${Math.floor(Math.random()*4)*50}`;
-    else{const pool=g.l==='ja'?JA:g.l==='en'?EN:(Math.random()<.5?JA:EN);url=`${API}/search?term=${encodeURIComponent(rnd(pool))}&media=music&entity=song&country=JP&limit=50`}
-  }
-  const d=await getJSON(url);let n=0;
-  const cnt={};queue.forEach(q=>cnt[q.aid]=(cnt[q.aid]||0)+1);
-  for(const r of (d&&d.results)||[]){
-    DG.res++;
-    if(r.wrapperType!=='track'||r.kind!=='song'||!r.previewUrl)continue;
-    DG.prev++;
-    const t=mk(r);DG.gn[r.primaryGenreName]=(DG.gn[r.primaryGenreName]||0)+1;
-    if(S.seen[t.id]||S.blocked[t.aid])continue;
-    if(!gs.includes(t.g)){if(spare.length<40&&!spare.some(q=>q.id===t.id))spare.push(t);continue}
-    DG.pass++;
-    if(queue.some(q=>q.id===t.id)||(cur&&cur.id===t.id)||(cnt[t.aid]||0)>=2)continue;
-    cnt[t.aid]=(cnt[t.aid]||0)+1;queue.push(t);n++;
-  }
-  return n;
+async function loadPool(){
+  if(POOL)return;
+  try{const r=await fetch('songs.json?v='+new Date().toDateString().replace(/ /g,''),{cache:'no-cache'});if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();POOL=d.songs||[];POOL.updated=d.updated}
+  catch(e){poolErr=String(e.message||e)}
 }
 function fill(){
   if(filling)return filling;
-  filling=(async()=>{let tries=0;
-    while(queue.length<12&&tries<6){tries++;
-      try{const n=await fetchBatch();if(n)fails=0}catch(e){fails++}
-      if(fails>=4)break;}
-    if(!queue.length&&spare.length){queue=spare.filter(t=>!S.seen[t.id]&&!S.blocked[t.aid]);spare=[]}
+  filling=(async()=>{
+    await loadPool();if(!POOL)return;
+    const gs=S.genres.length?S.genres:GENRES.map(g=>g.id);
+    const inQ=new Set(queue.map(q=>q.id));if(cur)inQ.add(cur.id);
+    const c=POOL.filter(t=>gs.includes(t.g)&&!S.seen[t.id]&&!S.blocked[t.aid]&&!inQ.has(t.id));
+    for(let i=c.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[c[i],c[j]]=[c[j],c[i]]}
+    queue=queue.concat(c.slice(0,Math.max(0,40-queue.length)));
   })().finally(()=>{filling=null});
   return filling;
 }
+let lastA=null;
 function choose(){
   if(!queue.length)return null;
-  let i;
+  let i=-1;
   if(Math.random()<.2)i=Math.floor(Math.random()*queue.length);
-  else{let b=-1e9;queue.forEach((t,k)=>{const s=score(t)+Math.random()*.8;if(s>b){b=s;i=k}})}
-  return queue.splice(i,1)[0];
+  else{let b=-1e9;queue.forEach((t,k)=>{const s=score(t)+Math.random()*.8-(t.aid===lastA?2:0);if(s>b){b=s;i=k}})}
+  const t=queue.splice(i,1)[0];lastA=t.aid;return t;
 }
 
 const card=$('#card'),msg=$('#msg');
@@ -319,9 +296,8 @@ async function next(){
   if(!t){
     showMsg('<div class="spin"></div><div>曲を探しています…</div>');
     await fill();t=choose();
-    if(!t){const g=Object.entries(DG.gn).sort((a,b)=>b[1]-a[1]).slice(0,4).map(x=>x[0]+'×'+x[1]).join(', ');
-      showMsg('<div>曲を読み込めませんでした。<br>この画面のスクショを送ってください。</div><button class="pill" id="retry">もう一度</button><div style="font-size:12px;text-align:left;line-height:1.5;max-width:320px;-webkit-user-select:text;user-select:text">診断: 通信 '+DG.ok+'/'+DG.req+' 成功（'+esc(DG.via||'-')+'）<br>取得 '+DG.res+'件 / 試聴あり '+DG.prev+'件 / ジャンル一致 '+DG.pass+'件<br>ジャンル名: '+esc(g||'-')+'<br>エラー: '+esc(DG.err||'なし')+'</div>');
-      $('#retry').onclick=()=>{fails=0;next()};return}
+    if(!t){showMsg(POOL?'<div>選んだジャンルの曲を全部聴き終わりました。<br>設定でジャンルを増やすか、明日また来てください（曲リストは毎日更新されます）。</div><button class="pill" id="retry">もう一度</button>':'<div>曲リストを読み込めませんでした。<br>数分たってからもう一度お試しください。</div><button class="pill" id="retry">もう一度</button><div class="note">'+esc(poolErr)+'</div>');
+      $('#retry').onclick=()=>{next()};return}
   }
   show(t);fill();
 }
